@@ -18,6 +18,18 @@ local ArticleFetcher = {}
 local MAX_IMAGES = 20
 local USER_AGENT = "Mozilla/5.0 (compatible; MorningSubstackFeed/1.0; +KOReader)"
 
+local function stripNulls(t)
+    if type(t) ~= "table" then return t end
+    for k, v in pairs(t) do
+        if v == rapidjson.null or type(v) == "userdata" then
+            t[k] = nil
+        elseif type(v) == "table" then
+            stripNulls(v)
+        end
+    end
+    return t
+end
+
 local function escapeXml(s)
     if not s then return "" end
     local res = tostring(s)
@@ -251,6 +263,9 @@ function ArticleFetcher.fetchArticleContent(item)
         local ok, _, body = ArticleFetcher.fetchUrl(api_url, { ["Accept"] = "application/json" }, 15, 45)
         if ok and body and #body > 100 then
             local ok_j, data = pcall(rapidjson.decode, body)
+            if ok_j and type(data) == "table" then
+                stripNulls(data)
+            end
             if ok_j and type(data) == "table" and type(data.body_html) == "string" and #data.body_html > 200 then
                 local subtitle = data.subtitle or item.summary
                 local header = buildArticleHeaderHtml(item, subtitle)

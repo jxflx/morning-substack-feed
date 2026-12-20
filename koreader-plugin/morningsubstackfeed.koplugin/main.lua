@@ -5,6 +5,7 @@
 local ArticleFetcher = require("article_fetcher")
 local ButtonDialog = require("ui/widget/buttondialog")
 local DataStorage = require("datastorage")
+local Dispatcher = require("dispatcher")
 local FFIUtil = require("ffi/util")
 local InfoMessage = require("ui/widget/infomessage")
 local InputDialog = require("ui/widget/inputdialog")
@@ -24,6 +25,26 @@ local DEFAULT_FEED_URL = "https://raw.githubusercontent.com/jxflx/morning-substa
 local SETTINGS_FILE = DataStorage:getSettingsDir() .. "/morning_substack_feed.lua"
 local CACHE_FILE = DataStorage:getDataDir() .. "/morning_substack_feed_cache.json"
 
+local function stripNulls(t)
+    if type(t) ~= "table" then return t end
+    for k, v in pairs(t) do
+        if v == rapidjson.null or type(v) == "userdata" then
+            t[k] = nil
+        elseif type(v) == "table" then
+            stripNulls(v)
+        end
+    end
+    return t
+end
+
+local function asNumber(v)
+    return type(v) == "number" and v or nil
+end
+
+local function asString(v)
+    return type(v) == "string" and v or nil
+end
+
 local MorningSubstackFeed = WidgetContainer:extend{
     name = "morningsubstackfeed",
     is_doc_only = false,
@@ -36,7 +57,27 @@ function MorningSubstackFeed:init()
     self.batch_index = self.settings:readSetting("batch_index", 0)
     self.feed = nil
     self.menu = nil
+    self:onDispatcherRegisterActions()
     self.ui.menu:registerToMainMenu(self)
+end
+
+function MorningSubstackFeed:onDispatcherRegisterActions()
+    Dispatcher:registerAction("morning_substack_feed", {
+        category = "none",
+        event = "OpenMorningSubstackFeed",
+        title = _("Morning Substack Feed"),
+        general = true,
+    })
+end
+
+function MorningSubstackFeed:onOpenMorningSubstackFeed()
+    self:openFeedMenu()
+    return true
+end
+
+function MorningSubstackFeed:isReadingFeedArticle()
+    local doc_file = self.ui and self.ui.document and self.ui.document.file
+    return type(doc_file) == "string" and doc_file:find("Morning Substack Feed", 1, true) ~= nil
 end
 
 function MorningSubstackFeed:getDownloadDir()
@@ -97,6 +138,7 @@ function MorningSubstackFeed:loadLocalFeed()
             f:close()
             local ok, data = pcall(rapidjson.decode, content)
             if ok and type(data) == "table" and type(data.items) == "table" and #data.items > 0 then
+                stripNulls(data)
                 self.feed = data
                 return true
             end
@@ -113,6 +155,15 @@ function MorningSubstackFeed:addToMainMenu(menu_items)
             self:openFeedMenu()
         end,
     }
+    if self:isReadingFeedArticle() then
+        menu_items.msf_back_to_feed = {
+            text = _("← Volver a Morning Substack Feed"),
+            sorting_hint = "main",
+            callback = function()
+                self:openFeedMenu()
+            end,
+        }
+    end
 end
 
 function MorningSubstackFeed:openFeedMenu()
@@ -236,17 +287,24 @@ function MorningSubstackFeed:showArticleDialog(item)
         table.insert(lines, "✦ Descubierto por popularidad en Substack")
     end
     local stats = {}
-    if item.metric then table.insert(stats, item.metric) end
-    if item.comments and item.comments > 0 then table.insert(stats, tostring(item.comments) .. " com.") end
-    if item.freshness then table.insert(stats, item.freshness) end
-    if item.read_min then table.insert(stats, "~" .. tostring(item.read_min) .. " min") end
+    local metric = asString(item.metric)
+    local comments = asNumber(item.comments)
+    local freshness = asString(item.freshness)
+    local read_min = asNumber(item.read_min)
+    local summary = asString(item.summary)
+    if metric then table.insert(stats, metric) end
+    if comments and comments > 0 then table.insert(stats, tostring(comments) .. " com.") end
+    if freshness then table.insert(stats, freshness) end
+    if read_min then table.insert(stats, "~" .. tostring(read_min) .. " min") end
     if #stats > 0 then
         table.insert(lines, table.concat(stats, " · "))
     end
-    if item.summary and item.summary ~= "" then
+    if summary and summary ~= "" then
         table.insert(lines, "")
-        table.insert(lines, item.summary)
+        table.insert(lines, summary)
     end
+    table.insert(lines, "")
+    table.insert(lines, "Tip para volver: toca arriba → ☰ → Volver al Feed.")
 
     local dialog
     local buttons = {}
@@ -367,6 +425,7 @@ function MorningSubstackFeed:refreshFeed()
             })
             return
         end
+        stripNulls(data)
 
         local f = io.open(CACHE_FILE, "w")
         if f then
