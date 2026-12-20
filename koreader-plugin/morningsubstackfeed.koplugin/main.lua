@@ -20,7 +20,7 @@ local rapidjson = require("rapidjson")
 local util = require("util")
 local _ = require("gettext")
 
-local DEFAULT_FEED_URL = ""
+local DEFAULT_FEED_URL = "https://raw.githubusercontent.com/jxflx/morning-substack-feed/main/docs/feed.json"
 local SETTINGS_FILE = DataStorage:getSettingsDir() .. "/morning_substack_feed.lua"
 local CACHE_FILE = DataStorage:getDataDir() .. "/morning_substack_feed_cache.json"
 
@@ -163,7 +163,7 @@ function MorningSubstackFeed:buildMenuItems()
             local item = all[i]
             local epub_path = self:getArticlePath(item)
             local downloaded = (lfs.attributes(epub_path, "mode") == "file")
-            local prefix = downloaded and "✓ " or ""
+            local prefix = downloaded and "✓ " or (item.discovered and "✦ " or "")
             local lang = (item.lang or "en"):upper()
             local topic = item.topic or "Lectura"
             local line = string.format("%s[%s · %s] %s", prefix, lang, topic, item.title or "Sin título")
@@ -231,6 +231,9 @@ function MorningSubstackFeed:showArticleDialog(item)
     }
     if item.author and item.author ~= item.source then
         table.insert(lines, "Autor: " .. item.author)
+    end
+    if item.discovered then
+        table.insert(lines, "✦ Descubierto por popularidad en Substack")
     end
     local stats = {}
     if item.metric then table.insert(stats, item.metric) end

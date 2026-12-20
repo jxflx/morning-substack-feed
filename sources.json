@@ -332,6 +332,85 @@
       "weight": 1.05
     }
   ],
+  "substack_discover": [
+    {
+      "query": "AI",
+      "pillar": "ai_tech_ui",
+      "topic": "IA",
+      "lang": "en",
+      "min_likes": 200
+    },
+    {
+      "query": "interface design",
+      "pillar": "ai_tech_ui",
+      "topic": "UI/Diseño",
+      "lang": "en",
+      "min_likes": 15
+    },
+    {
+      "query": "UI UX design",
+      "pillar": "ai_tech_ui",
+      "topic": "UI/UX",
+      "lang": "en",
+      "min_likes": 15
+    },
+    {
+      "query": "design process",
+      "pillar": "creative_biz",
+      "topic": "Diseño/Proceso",
+      "lang": "en",
+      "min_likes": 80
+    },
+    {
+      "query": "architecture",
+      "pillar": "creative_biz",
+      "topic": "Arq/Diseño",
+      "lang": "en",
+      "min_likes": 80
+    },
+    {
+      "query": "marketing strategy",
+      "pillar": "creative_biz",
+      "topic": "Marketing",
+      "lang": "en",
+      "min_likes": 80
+    },
+    {
+      "query": "content creation",
+      "pillar": "creative_biz",
+      "topic": "Contenido",
+      "lang": "en",
+      "min_likes": 50
+    },
+    {
+      "query": "inteligencia artificial",
+      "pillar": "ai_tech_ui",
+      "topic": "IA",
+      "lang": "es",
+      "min_likes": 5
+    },
+    {
+      "query": "diseño",
+      "pillar": "creative_biz",
+      "topic": "Diseño",
+      "lang": "es",
+      "min_likes": 5
+    },
+    {
+      "query": "arquitectura",
+      "pillar": "creative_biz",
+      "topic": "Arquitectura",
+      "lang": "es",
+      "min_likes": 5
+    },
+    {
+      "query": "marketing",
+      "pillar": "creative_biz",
+      "topic": "Marketing",
+      "lang": "es",
+      "min_likes": 5
+    }
+  ],
   "hn_queries": [
     {
       "query": "AI",

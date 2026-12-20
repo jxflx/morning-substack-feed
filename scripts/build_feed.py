@@ -112,8 +112,11 @@ def freshness_label(age_hours: float) -> str:
         return "1d"
     if days < 14:
         return f"{days}d"
-    weeks = max(2, days // 7)
-    return f"{weeks}sem"
+    if days < 60:
+        weeks = max(2, days // 7)
+        return f"{weeks}sem"
+    months = max(2, days // 30)
+    return f"{months}mes"
 
 
 def fetch_substack(src: dict[str, Any], settings: dict[str, Any]) -> list[dict[str, Any]]:
@@ -322,6 +325,138 @@ def fetch_rss(src: dict[str, Any], settings: dict[str, Any], blocked: set[str]) 
     return items[:2]
 
 
+def fetch_substack_discover(qcfg: dict[str, Any], settings: dict[str, Any]) -> list[dict[str, Any]]:
+    ua = settings["user_agent"]
+    min_words = int(settings.get("min_wordcount_substack", 350))
+    min_likes = int(qcfg.get("min_likes", 50))
+    lang = qcfg.get("lang", "en")
+    query = urllib.parse.quote(qcfg["query"])
+    url = f"https://substack.com/api/v1/post/search?query={query}&includePlatformResults=true"
+    if lang == "es":
+        url += "&language=es"
+
+    items: list[dict[str, Any]] = []
+    try:
+        data = json.loads(http_get(url, ua).decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as e:
+        print(f"[warn] discover '{qcfg['query']}' ({lang}) HTTP {e.code}", file=sys.stderr)
+        return []
+    except Exception as e:
+        print(f"[warn] discover '{qcfg['query']}' ({lang}) err: {e}", file=sys.stderr)
+        return []
+
+    pub_map: dict[Any, dict[str, Any]] = {}
+    for pub in data.get("publications", []) or []:
+        if isinstance(pub, dict) and pub.get("id") is not None:
+            pub_map[pub["id"]] = pub
+
+    for p in data.get("results", []) or []:
+        if not isinstance(p, dict):
+            continue
+        # Respect free / non-paywalled only
+        audience = str(p.get("audience") or "everyone").lower()
+        if audience not in ("everyone", "free", ""):
+            continue
+        ptype = str(p.get("type") or "newsletter").lower()
+        if ptype in ("thread", "podcast", "video"):
+            continue
+        # Language guard
+        post_lang = str(p.get("language") or "").lower()
+        if lang == "es" and post_lang and not post_lang.startswith("es"):
+            continue
+        if lang == "en" and post_lang and not post_lang.startswith("en"):
+            continue
+
+        wordcount = p.get("wordcount")
+        if isinstance(wordcount, (int, float)) and wordcount < min_words:
+            continue
+        likes = int(p.get("reaction_count") or 0)
+        if likes < min_likes:
+            continue
+        comments = int(p.get("comment_count") or 0)
+        restacks = int(p.get("restacks") or 0)
+
+        pub_date = parse_date(p.get("post_date"))
+        if not pub_date:
+            continue
+        age_hours = max(0.0, (NOW - pub_date).total_seconds() / 3600.0)
+        # Allow evergreen bangers up to ~18 months for Substack discovery
+        if age_hours > 540 * 24:
+            continue
+
+        slug = str(p.get("slug") or "")
+        canon = str(p.get("canonical_url") or "")
+        if not slug or not canon:
+            continue
+        parsed = urllib.parse.urlparse(canon)
+        base_url = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else ""
+
+        pub = pub_map.get(p.get("publication_id"), {})
+        pub_name = clean_text(pub.get("name"), 48) or domain_of(canon)
+        bylines = p.get("publishedBylines") or []
+        author = clean_text(bylines[0].get("name"), 48) if (bylines and isinstance(bylines[0], dict)) else pub_name
+        title = clean_text(p.get("title"), 140)
+        if not title or is_low_signal_title(title):
+            continue
+        # Skip super generic single-word/all-caps archive titles
+        if title.strip().upper() in ("ARCHIVE", "ABOUT", "INDEX"):
+            continue
+        summary = clean_text(p.get("subtitle") or p.get("description") or p.get("truncated_body_text"), 240)
+        read_min = estimate_reading_min(int(wordcount) if isinstance(wordcount, (int, float)) else None)
+
+        cover = str(p.get("cover_image") or "")
+        if "substackcdn.com" in cover:
+            cover = cover.replace("f_auto", "f_jpg").replace("w_1456", "w_800")
+
+        eng_score = math.log10(1 + likes + comments * 2.0 + restacks * 3.0) * 20.0
+        if age_hours <= 36:
+            fresh_score = 26.0
+        elif age_hours <= 7 * 24:
+            fresh_score = 18.0
+        elif age_hours <= 45 * 24:
+            fresh_score = 12.0
+        elif age_hours <= 180 * 24:
+            fresh_score = 7.0
+        else:
+            fresh_score = 3.0
+        lang_bonus = 14.0 if lang == "es" else 0.0
+        length_bonus = 5.0 if (isinstance(wordcount, (int, float)) and 900 <= wordcount <= 5000) else 2.0
+        score = eng_score + fresh_score + lang_bonus + length_bonus
+
+        metric_label = f"♥ {likes}"
+        items.append({
+            "id": f"disc-{p.get('id') or slug}",
+            "title": title,
+            "summary": summary,
+            "url": canon,
+            "source": pub_name,
+            "author": author,
+            "source_type": "substack",
+            "discovered": True,
+            "substack_base": base_url,
+            "substack_slug": slug,
+            "pillar": qcfg["pillar"],
+            "topic": qcfg["topic"],
+            "lang": lang,
+            "published_at": pub_date.isoformat().replace("+00:00", "Z"),
+            "age_hours": round(age_hours, 1),
+            "freshness": freshness_label(age_hours),
+            "is_fresh": age_hours <= float(settings.get("fresh_hours", 72)),
+            "read_min": read_min,
+            "wordcount": int(wordcount) if isinstance(wordcount, (int, float)) else None,
+            "likes": likes,
+            "comments": comments,
+            "restacks": restacks,
+            "points": None,
+            "metric": metric_label,
+            "cover_image": cover or None,
+            "score": round(score, 2),
+        })
+
+    items.sort(key=lambda x: x["score"], reverse=True)
+    return items[:3]
+
+
 def fetch_hn(qcfg: dict[str, Any], settings: dict[str, Any], blocked: set[str]) -> list[dict[str, Any]]:
     ua = settings["user_agent"]
     since_ts = int((NOW - dt.timedelta(days=10)).timestamp())
@@ -477,6 +612,15 @@ def build_balanced_pool(candidates: list[dict[str, Any]], pool_size: int = 30, b
                 else:
                     want_creative = max(0, want_creative - 1)
 
+        # Prefer at least 1 Substack discovery (new creator / high likes) in every batch
+        disc_item = pick_one(lambda x: x.get("discovered") is True, batch_sources)
+        if disc_item and len(batch) < batch_size:
+            mark_used(disc_item, batch, batch_sources)
+            if disc_item["pillar"] == "ai_tech_ui":
+                want_ai = max(0, want_ai - 1)
+            else:
+                want_creative = max(0, want_creative - 1)
+
         # Prefer at least 1 Hacker News / high-engagement item in first batch
         if b == 0 and not any(x["source_type"] == "hn" for x in batch):
             hn_item = pick_one(lambda x: x["source_type"] == "hn", batch_sources)
@@ -591,6 +735,13 @@ def main() -> int:
         print(f"  {src['id']:20s} -> {len(found)}")
         candidates.extend(found)
         time.sleep(0.15)
+
+    print("Discovering popular Substack posts by topic…")
+    for q in config.get("substack_discover", []):
+        found = fetch_substack_discover(q, settings)
+        print(f"  DISCOVER '{q['query'][:22]}' ({q['lang']}) -> {len(found)}")
+        candidates.extend(found)
+        time.sleep(0.35)
 
     print("Fetching Hacker News…")
     for q in config.get("hn_queries", []):
