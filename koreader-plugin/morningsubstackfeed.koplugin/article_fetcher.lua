@@ -20,11 +20,12 @@ local USER_AGENT = "Mozilla/5.0 (compatible; MorningSubstackFeed/1.0; +KOReader)
 
 local function escapeXml(s)
     if not s then return "" end
-    return tostring(s)
+    local res = tostring(s)
         :gsub("&", "&amp;")
         :gsub("<", "&lt;")
         :gsub(">", "&gt;")
         :gsub('"', "&quot;")
+    return res
 end
 
 local function normalizeUrl(url)

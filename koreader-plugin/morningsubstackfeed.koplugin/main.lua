@@ -314,13 +314,19 @@ function MorningSubstackFeed:downloadAndOpen(item)
         local include_imgs = self:includeImages()
 
         Trapper:wrap(function()
-            local ok, err = ArticleFetcher.downloadToEpub(item, epub_path, include_imgs, Trapper)
-            if ok and lfs.attributes(epub_path, "mode") == "file" then
+            local pcall_ok, ok, err = pcall(ArticleFetcher.downloadToEpub, item, epub_path, include_imgs, Trapper)
+            Trapper:clear()
+            if not pcall_ok then
+                UIManager:show(InfoMessage:new{
+                    text = "Error al bajar este artículo:\n" .. tostring(ok),
+                    timeout = 6,
+                })
+            elseif ok and lfs.attributes(epub_path, "mode") == "file" then
                 self:openReader(epub_path)
             else
                 UIManager:show(InfoMessage:new{
                     text = "No se pudo bajar este artículo.\n" .. tostring(err or ""),
-                    timeout = 5,
+                    timeout = 6,
                 })
             end
         end)
