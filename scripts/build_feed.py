@@ -9,17 +9,19 @@ from __future__ import annotations
 
 import datetime as dt
 import email.utils
+import gzip
 import html
 import json
 import math
-import os
 import re
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -67,17 +69,42 @@ def parse_date(raw: str | None) -> dt.datetime | None:
         return None
 
 
-def http_get(url: str, ua: str, timeout: int = 12) -> bytes:
+_HOST_SEMS: dict[str, threading.Semaphore] = {}
+_HOST_LOCK = threading.Lock()
+
+
+def _host_semaphore(url: str) -> threading.Semaphore:
+    host = urllib.parse.urlparse(url).netloc.lower()
+    if host.endswith("substack.com"):
+        key, limit = "substack.com", 2
+    elif host == "hn.algolia.com":
+        key, limit = "hn.algolia.com", 2
+    else:
+        key, limit = host, 4
+    with _HOST_LOCK:
+        sem = _HOST_SEMS.get(key)
+        if sem is None:
+            sem = threading.Semaphore(limit)
+            _HOST_SEMS[key] = sem
+        return sem
+
+
+def http_get(url: str, ua: str, timeout: int = 8) -> bytes:
     req = urllib.request.Request(
         url,
         headers={
             "User-Agent": ua,
             "Accept": "application/json, application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+            "Accept-Encoding": "gzip",
             "Accept-Language": "es-MX,es;q=0.9,en;q=0.8",
         },
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+    with _host_semaphore(url):
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+            if resp.headers.get("Content-Encoding", "").lower() == "gzip":
+                return gzip.decompress(raw)
+            return raw
 
 
 def domain_of(url: str) -> str:
@@ -182,10 +209,11 @@ def fetch_substack(src: dict[str, Any], settings: dict[str, Any]) -> list[dict[s
             comments = int(p.get("comment_count") or 0)
             read_min = estimate_reading_min(int(wordcount) if isinstance(wordcount, (int, float)) else None)
 
-            # Substack cover image optimized for e-ink
+            # Substack cover image optimized for Kindle Basic 3 (600px eco JPEG)
             cover = str(p.get("cover_image") or "")
             if "substackcdn.com" in cover:
-                cover = cover.replace("f_auto", "f_jpg").replace("w_1456", "w_800")
+                cover = cover.replace("f_auto", "f_jpg").replace("q_auto:good", "q_auto:eco")
+                cover = re.sub(r"w_\d+", lambda m: "w_600" if int(m.group(0)[2:]) > 600 else m.group(0), cover)
 
             # Score normalized fairly so Spanish / niche gems compete with giant EN Substacks
             eng_score = math.log10(1 + likes + comments * 2.0) * 18.0
@@ -337,7 +365,7 @@ def fetch_substack_discover(qcfg: dict[str, Any], settings: dict[str, Any]) -> l
 
     items: list[dict[str, Any]] = []
     try:
-        data = json.loads(http_get(url, ua).decode("utf-8", errors="replace"))
+        data = json.loads(http_get(url, ua, timeout=14).decode("utf-8", errors="replace"))
     except urllib.error.HTTPError as e:
         print(f"[warn] discover '{qcfg['query']}' ({lang}) HTTP {e.code}", file=sys.stderr)
         return []
@@ -406,7 +434,8 @@ def fetch_substack_discover(qcfg: dict[str, Any], settings: dict[str, Any]) -> l
 
         cover = str(p.get("cover_image") or "")
         if "substackcdn.com" in cover:
-            cover = cover.replace("f_auto", "f_jpg").replace("w_1456", "w_800")
+            cover = cover.replace("f_auto", "f_jpg").replace("q_auto:good", "q_auto:eco")
+            cover = re.sub(r"w_\d+", lambda m: "w_600" if int(m.group(0)[2:]) > 600 else m.group(0), cover)
 
         eng_score = math.log10(1 + likes + comments * 2.0 + restacks * 3.0) * 20.0
         if age_hours <= 36:
@@ -469,7 +498,7 @@ def fetch_hn(qcfg: dict[str, Any], settings: dict[str, Any], blocked: set[str]) 
     )
     items: list[dict[str, Any]] = []
     try:
-        data = json.loads(http_get(url, ua).decode("utf-8", errors="replace"))
+        data = json.loads(http_get(url, ua, timeout=14).decode("utf-8", errors="replace"))
     except Exception as e:
         print(f"[warn] hn '{qcfg['query']}' err: {e}", file=sys.stderr)
         return []
@@ -715,40 +744,32 @@ def render_preview_html(feed: dict[str, Any]) -> str:
 
 
 def main() -> int:
+    t0 = time.monotonic()
     config = json.loads(SOURCES_PATH.read_text(encoding="utf-8"))
     settings = config.get("settings", {})
     blocked = set(d.lower() for d in config.get("blocked_domains", []))
-    delay = float(settings.get("request_delay_sec", 0.45))
 
     candidates: list[dict[str, Any]] = []
+    tasks = []
+    with ThreadPoolExecutor(max_workers=10) as pool_exec:
+        for src in config.get("substacks", []):
+            tasks.append(("sub:" + src["id"], pool_exec.submit(fetch_substack, src, settings)))
+        for src in config.get("rss_feeds", []):
+            tasks.append(("rss:" + src["id"], pool_exec.submit(fetch_rss, src, settings, blocked)))
+        for q in config.get("substack_discover", []):
+            tasks.append((f"disc:{q['query'][:18]}({q['lang']})", pool_exec.submit(fetch_substack_discover, q, settings)))
+        for q in config.get("hn_queries", []):
+            tasks.append((f"hn:{q['query'][:18]}", pool_exec.submit(fetch_hn, q, settings, blocked)))
 
-    print("Fetching Substacks…")
-    for src in config.get("substacks", []):
-        found = fetch_substack(src, settings)
-        print(f"  {src['id']:20s} -> {len(found)}")
-        candidates.extend(found)
-        time.sleep(delay)
-
-    print("Fetching RSS feeds…")
-    for src in config.get("rss_feeds", []):
-        found = fetch_rss(src, settings, blocked)
-        print(f"  {src['id']:20s} -> {len(found)}")
-        candidates.extend(found)
-        time.sleep(0.15)
-
-    print("Discovering popular Substack posts by topic…")
-    for q in config.get("substack_discover", []):
-        found = fetch_substack_discover(q, settings)
-        print(f"  DISCOVER '{q['query'][:22]}' ({q['lang']}) -> {len(found)}")
-        candidates.extend(found)
-        time.sleep(0.35)
-
-    print("Fetching Hacker News…")
-    for q in config.get("hn_queries", []):
-        found = fetch_hn(q, settings, blocked)
-        print(f"  HN '{q['query'][:24]}' -> {len(found)}")
-        candidates.extend(found)
-        time.sleep(0.15)
+        future_to_label = {fut: label for label, fut in tasks}
+        for fut in as_completed(future_to_label):
+            label = future_to_label[fut]
+            try:
+                found = fut.result()
+                candidates.extend(found)
+                print(f"  {label:28s} -> {len(found)}")
+            except Exception as e:
+                print(f"[warn] {label} failed: {e}", file=sys.stderr)
 
     pool = build_balanced_pool(
         candidates,
@@ -765,17 +786,18 @@ def main() -> int:
         "total_candidates": len(candidates),
         "items": pool,
     }
-    FEED_JSON_PATH.write_text(json.dumps(feed, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # Minified JSON saves ~35% bandwidth and speeds up Kindle decoding
+    FEED_JSON_PATH.write_text(json.dumps(feed, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     INDEX_HTML_PATH.write_text(render_preview_html(feed), encoding="utf-8")
 
-    # Summary stats
+    elapsed = time.monotonic() - t0
     ai_cnt = sum(1 for x in pool if x["pillar"] == "ai_tech_ui")
     cr_cnt = sum(1 for x in pool if x["pillar"] == "creative_biz")
     es_cnt = sum(1 for x in pool if x["lang"] == "es")
     en_cnt = sum(1 for x in pool if x["lang"] == "en")
     fr_cnt = sum(1 for x in pool if x["is_fresh"])
-    print(f"\nDone! Pool={len(pool)} (AI/Tech/UI={ai_cnt}, Creative/Biz={cr_cnt} | ES={es_cnt}, EN={en_cnt} | Fresh={fr_cnt})")
-    print(f"Wrote {FEED_JSON_PATH}")
+    size_kb = FEED_JSON_PATH.stat().st_size / 1024.0
+    print(f"\nDone in {elapsed:.1f}s! Pool={len(pool)} (AI/Tech/UI={ai_cnt}, Creative/Biz={cr_cnt} | ES={es_cnt}, EN={en_cnt} | Fresh={fr_cnt}) | {size_kb:.1f} KB")
     return 0
 
 
